@@ -1,0 +1,287 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Golf GPS Scorecard</title>
+<meta name="claude:search" content="A phone golf rangefinder and scorecard in the style of Hole19 or a GPS caddie app. Shows live yardage to the front, centre and back of the green on a satellite map, measures shot distance, and keeps strokes, putts and fairways for 18 holes with saved rounds. Green, white and flag-yellow scorecard look.">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Barlow:wght@400;600&display=swap">
+<style>
+/* VOICE: a caddie's yardage book, calm and quick to read in sunlight
+   IDEA: a printed scorecard and a laser rangefinder in one pocket
+   PICTURE: the satellite hole with your dot, the flag and live yardage
+   COLOUR and TYPE: fairway green, card white, flag yellow; Barlow Condensed numerals
+   LAYOUT: one column, distance first, map, score buttons, card below */
+:root{color-scheme:light dark;--bg:light-dark(#f4f7f2,#0b1a12);--card:light-dark(#fff,#13281c);--ink:light-dark(#10231a,#e9f2ec);--mute:light-dark(#5b6f63,#9db3a5);--green:light-dark(#145a32,#2f8f57);--flag:#f2c200;--red:#d0342c;--line:light-dark(#dde6df,#24402f)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Barlow,system-ui,sans-serif;overflow-x:clip}
+.num{font-family:"Barlow Condensed",Barlow,sans-serif;font-weight:700;font-variant-numeric:tabular-nums}
+button,select,input,textarea{font:inherit;font-size:16px;color:inherit}
+button{min-height:44px;border:0;border-radius:12px;padding:0 14px;background:var(--card);border:1px solid var(--line);cursor:pointer}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid var(--flag);outline-offset:2px}
+.pri{background:var(--green);color:#fff;border-color:var(--green)}
+.wrap{max-width:720px;margin:0 auto;padding:0 max(3vw,12px) 40px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+.top{background:var(--green);color:#fff;padding:10px max(3vw,12px)}
+.top .row{max-width:720px;margin:0 auto;display:flex;gap:8px;align-items:center}
+.top select{flex:1;min-height:44px;border-radius:12px;border:0;padding:0 10px;background:rgba(255,255,255,.15);color:#fff}
+.top select option{color:#111}
+.top button{background:rgba(255,255,255,.15);color:#fff;border:0}
+.hole{display:flex;align-items:center;gap:8px;margin:12px 0}
+.hole .mid{flex:1;text-align:center;line-height:1}
+.hole .mid b{font-size:44px;display:block}
+.hole .mid span{color:var(--mute);font-size:15px}
+.hole>button{width:56px;font-size:24px}
+.dist{display:grid;grid-template-columns:1fr 1.4fr 1fr;align-items:end;text-align:center;background:var(--card);border:1px solid var(--line);border-radius:18px;padding:14px 8px}
+.dist small{display:block;color:var(--mute);font-size:14px}
+.dist .c{font-size:clamp(64px,20vw,96px);line-height:.9;color:var(--green)}
+.dist .fb{font-size:36px;line-height:1}
+.note{font-size:14px;color:var(--mute);margin:8px 2px}
+.warn{background:light-dark(#fff6d6,#3a3210);border:1px solid var(--flag);border-radius:12px;padding:10px 12px;font-size:14px;margin:10px 0}
+</style>
+<div class="top"><div class="row">
+  <select id="course" aria-label="Course"></select>
+  <button id="units" class="num" aria-label="Switch units">YDS</button>
+</div></div>
+<div class="wrap">
+  <div class="hole">
+    <button id="prev" aria-label="Previous hole">‹</button>
+    <div class="mid"><b class="num" id="hn">Hole 1</b><span id="hp">Par 4</span></div>
+    <button id="next" aria-label="Next hole">›</button>
+  </div>
+  <div class="dist">
+    <div><small>Front</small><span class="num fb" id="dF">--</span></div>
+    <div><small>Centre</small><span class="num c" id="dC">--</span></div>
+    <div><small>Back</small><span class="num fb" id="dB">--</span></div>
+  </div>
+  <div class="note" id="gps">Looking for GPS…</div>
+  <div class="warn" id="blocked" hidden><b>GPS is off in this view.</b> Claude's artifact viewer doesn't allow location, so the scorecard works here but the yardages won't. Open this page from a normal web link (see "Using GPS on the course" at the bottom) and your phone will ask to share location.</div>
+
+<style>
+.mapbox{position:relative;height:min(52vh,460px);border-radius:18px;overflow:hidden;margin:10px 0;background:#1d3b28;border:1px solid var(--line)}
+#map{position:absolute;inset:0}
+.mapbox .empty{position:absolute;inset:0;display:grid;place-items:center;color:#cfe3d6;text-align:center;padding:20px;font-size:15px}
+.tip{background:rgba(0,0,0,.75);color:#fff;border:0;border-radius:8px;font:600 14px Barlow,sans-serif;box-shadow:none;padding:2px 7px}
+.leaflet-tooltip.tip::before{display:none}
+.acts{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.mode{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
+.mode button{flex:1 1 30%}
+.mode .on{background:var(--flag);color:#111;border-color:var(--flag)}
+.shot{margin-top:8px;font-size:15px}
+</style>
+  <div class="mapbox"><div id="map"></div><div class="empty" id="mapEmpty" hidden>Satellite map loads when the page is opened from a normal web link. Distances still work once greens are set from your GPS spot.</div></div>
+  <div class="acts">
+    <button id="setG">Set green</button>
+    <button id="shotB">Measure shot</button>
+  </div>
+  <div class="mode" id="modeRow" hidden>
+    <button data-m="f">Front</button><button data-m="c">Centre</button><button data-m="b">Back</button>
+    <div class="note" style="flex-basis:100%;margin:2px">Pick a point, then tap it on the map, or tap <b>Use my spot</b> while standing there.</div>
+    <button id="mySpot">Use my spot</button><button id="clearG">Clear hole</button>
+  </div>
+  <div class="shot num" id="shotOut"></div>
+  <div class="note">Tap anywhere on the map to see the distance to that spot and from there to the green.</div>
+
+<style>
+.score{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:12px;margin-top:14px;display:grid;gap:10px}
+.step{display:flex;align-items:center;gap:10px}
+.step label{flex:1;font-weight:600}
+.step button{width:52px;font-size:24px}
+.step output{width:44px;text-align:center;font-size:34px}
+.chips{display:flex;gap:6px;flex-wrap:wrap}
+.chips button{flex:1}
+.chips .on{background:var(--green);color:#fff;border-color:var(--green)}
+.tot{display:flex;justify-content:space-between;font-size:15px;color:var(--mute)}
+.tot b{color:var(--ink);font-size:22px}
+</style>
+  <div class="score">
+    <div class="step"><label>Strokes</label><button data-k="s" data-d="-1" aria-label="Fewer strokes">−</button><output class="num" id="vS">0</output><button data-k="s" data-d="1" aria-label="More strokes">+</button></div>
+    <div class="step"><label>Putts</label><button data-k="p" data-d="-1" aria-label="Fewer putts">−</button><output class="num" id="vP">0</output><button data-k="p" data-d="1" aria-label="More putts">+</button></div>
+    <div><div class="note" style="margin:0 0 4px">Fairway</div><div class="chips" id="fw"><button data-v="L">Left</button><button data-v="H">Hit</button><button data-v="R">Right</button></div></div>
+    <div><div class="note" style="margin:0 0 4px">Par for this hole</div><div class="chips" id="par"><button data-v="3">3</button><button data-v="4">4</button><button data-v="5">5</button></div></div>
+    <div class="tot"><span>Total <b class="num" id="tS">0</b></span><span>To par <b class="num" id="tP">E</b></span><span>Putts <b class="num" id="tPu">0</b></span></div>
+  </div>
+
+<style>
+h2{font:700 26px/1.1 "Barlow Condensed",sans-serif;margin:26px 0 8px}
+.scroll{overflow-x:auto}
+table.card{border-collapse:collapse;width:100%;background:var(--card);font-size:15px;margin-bottom:8px}
+.card th,.card td{border:1px solid var(--line);text-align:center;padding:6px 4px;min-width:32px}
+.card th:first-child,.card td:first-child{text-align:left;padding-left:8px;color:var(--mute);font-weight:600}
+.card thead th{background:var(--green);color:#fff;cursor:pointer}
+.card thead th:first-child{color:#fff}
+.card .cur{outline:3px solid var(--flag);outline-offset:-3px}
+.bd{display:inline-grid;place-items:center;width:28px;height:28px}
+.bird{border:2px solid var(--red);border-radius:50%}.eag{border:4px double var(--red);border-radius:50%}
+.bog{border:2px solid var(--mute)}.dbl{border:4px double var(--mute)}
+.list{display:grid;gap:6px}
+.list div{display:flex;justify-content:space-between;gap:8px;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px 12px}
+.row2{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}
+.row2 input{flex:1 1 180px;min-height:44px;border-radius:12px;border:1px solid var(--line);padding:0 12px;background:var(--card)}
+textarea{width:100%;min-height:90px;border-radius:12px;border:1px solid var(--line);background:var(--card);padding:10px}
+details{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px 12px;margin-top:10px}
+summary{font-weight:600;cursor:pointer;min-height:28px}
+</style>
+  <h2>Scorecard</h2>
+  <div class="scroll" id="cardOut"></div>
+  <div class="row2"><button class="pri" id="finish">Finish and save round</button><button id="reset">Clear this round</button></div>
+
+  <h2>Courses</h2>
+  <div class="note">Each course remembers its pars and greens, so you only map a course once.</div>
+  <div class="row2"><input id="cname" placeholder="New course name" maxlength="40"><button id="addC">Add course</button></div>
+
+  <h2>Past rounds</h2>
+  <div class="list" id="rounds"></div>
+
+  <details><summary>Using GPS on the course</summary>
+  <p>Phones only share location with pages opened from a secure web link. The easiest free way: save this file, go to app.netlify.com/drop on a computer, drag the file in, and open the link it gives you on your phone. Add it to your home screen so it opens like an app.</p>
+  <p>First round at a new course: walk onto each green and tap <b>Set green</b>, then <b>Use my spot</b> for the centre, or tap the front, centre and back on the satellite map before you tee off. After that the yardages are there every time.</p>
+  </details>
+  <details><summary>Back up or move your data</summary>
+  <p class="note">Data lives in this browser only. Copy it to keep a backup, or paste a backup to restore.</p>
+  <div class="row2"><button id="copy">Copy backup</button><button id="restore">Restore from box</button></div>
+  <textarea id="bk" placeholder="Paste a backup here"></textarea>
+  </details>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script>
+{
+const KEY='golfgps.v1',$=id=>document.getElementById(id);
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const today=()=>{const d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')};
+let S=null;try{S=JSON.parse(localStorage.getItem(KEY))}catch(e){}
+if(!S||!S.courses)S={units:'yd',courses:{},cur:null,rounds:[]};
+const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}};
+const blankScores=()=>Array.from({length:18},()=>({s:0,p:0,fw:''}));
+function newCourse(n){S.courses[n]={pars:Array(18).fill(4),greens:Array.from({length:18},()=>({}))}}
+function startRound(n){S.cur={course:n,hole:0,date:today(),scores:blankScores()};save()}
+if(!Object.keys(S.courses).length)newCourse('My course');
+if(!S.cur||!S.courses[S.cur.course])startRound(Object.keys(S.courses)[0]);
+
+const C=()=>S.courses[S.cur.course],H=()=>S.cur.hole,G=()=>C().greens[H()];
+const hav=(a,b)=>{const r=Math.PI/180,dl=(b.lat-a.lat)*r,dn=(b.lng-a.lng)*r,x=Math.sin(dl/2)**2+Math.cos(a.lat*r)*Math.cos(b.lat*r)*Math.sin(dn/2)**2;return 12742000*Math.asin(Math.sqrt(x))};
+const conv=m=>Math.round(S.units==='yd'?m*1.09361:m);
+const fmt=(a,b)=>a&&b?conv(hav(a,b)):'--';
+const U=()=>S.units==='yd'?'yds':'m';
+
+let me=null,mode=null,target=null,shotStart=null,lastShot=null,fitNext=true,gotFix=false;
+
+/* GPS */
+function gpsFail(msg){$('gps').textContent='GPS unavailable: '+msg;$('blocked').hidden=false}
+try{
+  if(!navigator.geolocation)gpsFail('not supported');
+  else navigator.geolocation.watchPosition(p=>{
+    me={lat:p.coords.latitude,lng:p.coords.longitude,acc:p.coords.accuracy};
+    $('blocked').hidden=true;
+    $('gps').textContent='GPS on, accurate to about '+conv(me.acc)+' '+U();
+    if(!gotFix){gotFix=true;fitNext=true}
+    update();
+  },e=>gpsFail(e.message||'permission denied'),{enableHighAccuracy:true,maximumAge:2000,timeout:30000});
+}catch(e){gpsFail('blocked')}
+
+/* Map */
+let map=null,lay=null;
+if(window.L){
+  map=L.map('map',{zoomControl:false}).setView([43.55,-80.25],16);
+  L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',{maxZoom:21,maxNativeZoom:19,attribution:'Imagery © Esri'}).addTo(map);
+  lay=L.layerGroup().addTo(map);
+  map.on('click',e=>tap({lat:e.latlng.lat,lng:e.latlng.lng}));
+  setTimeout(()=>{const t=document.querySelector('.leaflet-tile');if(!t||!t.complete||!t.naturalWidth)$('mapEmpty').hidden=false},6000);
+}else $('mapEmpty').hidden=false;
+
+function tap(pt){
+  if(mode){G()[mode]=pt;mode=null;save();renderMode()}else target=pt;
+  update();
+}
+const dot=(p,col,r,tipTxt)=>{const m=L.circleMarker([p.lat,p.lng],{radius:r,color:'#fff',weight:2,fillColor:col,fillOpacity:1});if(tipTxt)m.bindTooltip(tipTxt,{permanent:true,direction:'top',className:'tip',offset:[0,-6]});return m.addTo(lay)};
+function drawMap(){
+  if(!map)return;lay.clearLayers();const g=G(),pts=[];
+  [['f','#f2c200'],['c','#ffffff'],['b','#d0342c']].forEach(([k,c])=>{if(g[k]){dot(g[k],c,7);pts.push(g[k])}});
+  if(g.c)dot(g.c,'#ffffff',9,'Flag');
+  if(me){L.circle([me.lat,me.lng],{radius:me.acc,color:'#4aa3ff',weight:1,fillOpacity:.12}).addTo(lay);dot(me,'#1e7bff',8);pts.push(me)}
+  if(target){
+    const segs=[];if(me)segs.push([me,target]);if(g.c)segs.push([target,g.c]);
+    segs.forEach(([a,b])=>{L.polyline([[a.lat,a.lng],[b.lat,b.lng]],{color:'#fff',weight:2,dashArray:'6 6'}).addTo(lay);
+      L.marker([(a.lat+b.lat)/2,(a.lng+b.lng)/2],{opacity:0}).bindTooltip(fmt(a,b)+' '+U(),{permanent:true,direction:'center',className:'tip'}).addTo(lay)});
+    dot(target,'#f2c200',6);
+  }
+  if(fitNext&&pts.length){fitNext=false;pts.length>1?map.fitBounds(pts.map(p=>[p.lat,p.lng]),{padding:[40,40],maxZoom:19}):map.setView([pts[0].lat,pts[0].lng],18)}
+}
+
+function renderMode(){
+  $('modeRow').hidden=mode===false||$('setG').dataset.open!=='1';
+  document.querySelectorAll('#modeRow [data-m]').forEach(b=>b.classList.toggle('on',b.dataset.m===mode));
+}
+$('setG').onclick=()=>{const o=$('setG').dataset.open==='1';$('setG').dataset.open=o?'0':'1';$('setG').classList.toggle('pri',!o);mode=o?null:'c';renderMode()};
+document.querySelectorAll('#modeRow [data-m]').forEach(b=>b.onclick=()=>{mode=b.dataset.m;renderMode()});
+$('mySpot').onclick=()=>{if(!me){$('gps').textContent='No GPS fix yet, so use the map instead.';return}G()[mode||'c']={lat:me.lat,lng:me.lng};mode=null;save();renderMode();update()};
+$('clearG').onclick=()=>{C().greens[H()]={};save();update()};
+
+$('shotB').onclick=()=>{
+  if(!me){$('shotOut').textContent='Need a GPS fix to measure shots.';return}
+  if(shotStart){lastShot=hav(shotStart,me);shotStart=null;$('shotB').textContent='Measure shot';$('shotB').classList.remove('pri')}
+  else{shotStart={lat:me.lat,lng:me.lng};lastShot=null;$('shotB').textContent='Mark ball here';$('shotB').classList.add('pri')}
+  update();
+};
+
+/* Score */
+document.querySelectorAll('.step button').forEach(b=>b.onclick=()=>{const sc=S.cur.scores[H()],k=b.dataset.k;sc[k]=Math.max(0,Math.min(15,sc[k]+ +b.dataset.d));if(k==='p'&&sc.p>sc.s)sc.s=sc.p;save();update()});
+document.querySelectorAll('#fw button').forEach(b=>b.onclick=()=>{const sc=S.cur.scores[H()];sc.fw=sc.fw===b.dataset.v?'':b.dataset.v;save();update()});
+document.querySelectorAll('#par button').forEach(b=>b.onclick=()=>{C().pars[H()]=+b.dataset.v;save();update()});
+const go=h=>{S.cur.hole=(h+18)%18;target=null;fitNext=true;save();update()};
+$('prev').onclick=()=>go(H()-1);$('next').onclick=()=>go(H()+1);
+$('units').onclick=()=>{S.units=S.units==='yd'?'m':'yd';save();update()};
+
+function totals(){let s=0,p=0,pu=0;S.cur.scores.forEach((x,i)=>{if(x.s){s+=x.s;p+=C().pars[i];pu+=x.p}});return{s,tp:s-p,pu}}
+const tpTxt=n=>n===0?'E':(n>0?'+':'')+n;
+function badge(s,par){if(!s)return'';const d=s-par,c=d<=-2?'eag':d===-1?'bird':d===1?'bog':d>=2?'dbl':'';return`<span class="bd ${c}">${s}</span>`}
+function card(){
+  const half=(a)=>{const idx=[...Array(9)].map((_,i)=>i+a),sum=k=>idx.reduce((t,i)=>t+(k==='par'?C().pars[i]:S.cur.scores[i][k]),0);
+    return`<table class="card num"><thead><tr><th>Hole</th>${idx.map(i=>`<th data-h="${i}" class="${i===H()?'cur':''}">${i+1}</th>`).join('')}<th>${a?'In':'Out'}</th></tr></thead><tbody>
+    <tr><td>Par</td>${idx.map(i=>`<td>${C().pars[i]}</td>`).join('')}<td>${sum('par')}</td></tr>
+    <tr><td>Score</td>${idx.map(i=>`<td>${badge(S.cur.scores[i].s,C().pars[i])}</td>`).join('')}<td>${sum('s')||''}</td></tr>
+    <tr><td>Putts</td>${idx.map(i=>`<td>${S.cur.scores[i].p||''}</td>`).join('')}<td>${sum('p')||''}</td></tr></tbody></table>`};
+  $('cardOut').innerHTML=half(0)+half(9);
+  $('cardOut').querySelectorAll('th[data-h]').forEach(th=>th.onclick=()=>go(+th.dataset.h));
+}
+
+function courses(){
+  $('course').innerHTML=Object.keys(S.courses).map(n=>`<option ${n===S.cur.course?'selected':''}>${esc(n)}</option>`).join('');
+}
+$('course').onchange=e=>{const n=e.target.value;if(totals().s&&S.cur.course!==n){S.cur.course=n}else startRound(n);fitNext=true;update()};
+$('addC').onclick=()=>{const n=$('cname').value.trim();if(!n||S.courses[n])return;newCourse(n);startRound(n);$('cname').value='';fitNext=true;update()};
+
+function armed(btn,label,fn){if(btn.dataset.arm){fn();btn.textContent=label;delete btn.dataset.arm}else{btn.dataset.arm=1;btn.textContent='Tap again to confirm';setTimeout(()=>{delete btn.dataset.arm;btn.textContent=label},3000)}}
+$('finish').onclick=()=>armed($('finish'),'Finish and save round',()=>{const t=totals();if(!t.s)return;
+  S.rounds.unshift({course:S.cur.course,date:S.cur.date,score:t.s,toPar:t.tp,putts:t.pu,holes:S.cur.scores.filter(x=>x.s).length});startRound(S.cur.course);update()});
+$('reset').onclick=()=>armed($('reset'),'Clear this round',()=>{startRound(S.cur.course);update()});
+function rounds(){
+  $('rounds').innerHTML=S.rounds.length?S.rounds.map(r=>`<div><span>${esc(r.date)} · ${esc(r.course)}<br><small class="note">${r.holes} holes · ${r.putts} putts</small></span><span class="num" style="font-size:28px">${r.score} <small>(${tpTxt(r.toPar)})</small></span></div>`).join(''):'<p class="note">No saved rounds yet. Finish a round and it lands here.</p>';
+}
+$('copy').onclick=async()=>{const t=JSON.stringify(S);$('bk').value=t;try{await navigator.clipboard.writeText(t);$('copy').textContent='Copied'}catch(e){$('copy').textContent='Select the box and copy'}};
+$('restore').onclick=()=>{try{const d=JSON.parse($('bk').value);if(!d.courses||!d.cur)throw 0;S=d;save();fitNext=true;update();$('restore').textContent='Restored'}catch(e){$('restore').textContent='That backup did not read'}};
+
+function update(){
+  const g=G(),sc=S.cur.scores[H()];
+  $('units').textContent=S.units==='yd'?'YDS':'M';
+  $('hn').textContent='Hole '+(H()+1);
+  $('hp').textContent='Par '+C().pars[H()]+(g.c?'':' · green not mapped yet');
+  $('dF').textContent=fmt(me,g.f);$('dC').textContent=fmt(me,g.c);$('dB').textContent=fmt(me,g.b);
+  $('vS').textContent=sc.s;$('vP').textContent=sc.p;
+  document.querySelectorAll('#fw button').forEach(b=>b.classList.toggle('on',sc.fw===b.dataset.v));
+  document.querySelectorAll('#par button').forEach(b=>b.classList.toggle('on',+b.dataset.v===C().pars[H()]));
+  const t=totals();$('tS').textContent=t.s;$('tP').textContent=tpTxt(t.tp);$('tPu').textContent=t.pu;
+  $('shotOut').textContent=shotStart&&me?'Shot so far: '+fmt(shotStart,me)+' '+U():lastShot!=null?'Last shot: '+conv(lastShot)+' '+U():'';
+  courses();card();rounds();drawMap();
+}
+update();
+}
+</script>
+</body>
+</html>
