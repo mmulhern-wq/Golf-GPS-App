@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Golf GPS Scorecard</title>
-<meta name="claude:search" content="A phone golf rangefinder and scorecard in the style of Hole19 or a GPS caddie app. Shows live yardage to the front, centre and back of the green on a satellite map, measures shot distance, and keeps strokes, putts and fairways for 18 holes with saved rounds. Green, white and flag-yellow scorecard look.">
+<meta name="claude:search" content="A phone golf rangefinder and scorecard in the style of Hole19 or a GPS caddie app. Shows live yardage to the front, centre and back of the green on a satellite map, measures shot distance, imports tees, greens and pars from OpenStreetMap course data, and keeps strokes, putts and fairways for 18 holes with saved rounds. Green, white and flag-yellow scorecard look.">
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Barlow:wght@400;600&display=swap">
 <style>
@@ -133,7 +133,10 @@ summary{font-weight:600;cursor:pointer;min-height:28px}
   <div class="row2"><button class="pri" id="finish">Finish and save round</button><button id="reset">Clear this round</button></div>
 
   <h2>Courses</h2>
-  <div class="note">Each course remembers its pars and greens, so you only map a course once.</div>
+  <div class="note">Search OpenStreetMap to bring in a course's tees, greens and pars. It looks near you, or near wherever the map is showing.</div>
+  <div class="row2"><input id="q" placeholder="Course name, e.g. Guelph Lakes" maxlength="40"><button class="pri" id="find">Find course</button></div>
+  <div class="list" id="found"></div>
+  <div class="note" style="margin-top:14px">Course not mapped online? Add it by hand and set the greens yourself.</div>
   <div class="row2"><input id="cname" placeholder="New course name" maxlength="40"><button id="addC">Add course</button></div>
 
   <h2>Past rounds</h2>
@@ -141,7 +144,7 @@ summary{font-weight:600;cursor:pointer;min-height:28px}
 
   <details><summary>Using GPS on the course</summary>
   <p>Phones only share location with pages opened from a secure web link. The easiest free way: save this file, go to app.netlify.com/drop on a computer, drag the file in, and open the link it gives you on your phone. Add it to your home screen so it opens like an app.</p>
-  <p>First round at a new course: walk onto each green and tap <b>Set green</b>, then <b>Use my spot</b> for the centre, or tap the front, centre and back on the satellite map before you tee off. After that the yardages are there every time.</p>
+  <p>Most courses can be brought in with <b>Find course</b>. If a course isn't mapped online, walk onto each green and tap <b>Set green</b>, then <b>Use my spot</b> for the centre, or tap the front, centre and back on the satellite map before you tee off. After that the yardages are there every time.</p>
   </details>
   <details><summary>Back up or move your data</summary>
   <p class="note">Data lives in this browser only. Copy it to keep a backup, or paste a backup to restore.</p>
@@ -211,6 +214,10 @@ function drawMap(){
       L.marker([(a.lat+b.lat)/2,(a.lng+b.lng)/2],{opacity:0}).bindTooltip(fmt(a,b)+' '+U(),{permanent:true,direction:'center',className:'tip'}).addTo(lay)});
     dot(target,'#f2c200',6);
   }
+  const line=(C().lines||[])[H()],tee=(C().tees||[])[H()];
+  if(line){L.polyline(line.map(p=>[p.lat,p.lng]),{color:'#fff',weight:3,opacity:.8,dashArray:'2 8'}).addTo(lay);line.forEach(p=>pts.push(p))}
+  if(tee){dot(tee,'#7fd17f',7,'Tee');pts.push(tee)}
+  if(me&&pts.length>1){const ref=g.c||tee;if(ref&&hav(me,ref)>2000)pts.splice(pts.indexOf(me),1)}
   if(fitNext&&pts.length){fitNext=false;pts.length>1?map.fitBounds(pts.map(p=>[p.lat,p.lng]),{padding:[40,40],maxZoom:19}):map.setView([pts[0].lat,pts[0].lng],18)}
 }
 
@@ -267,11 +274,57 @@ function rounds(){
 $('copy').onclick=async()=>{const t=JSON.stringify(S);$('bk').value=t;try{await navigator.clipboard.writeText(t);$('copy').textContent='Copied'}catch(e){$('copy').textContent='Select the box and copy'}};
 $('restore').onclick=()=>{try{const d=JSON.parse($('bk').value);if(!d.courses||!d.cur)throw 0;S=d;save();fitNext=true;update();$('restore').textContent='Restored'}catch(e){$('restore').textContent='That backup did not read'}};
 
+/* OpenStreetMap import */
+const OV='https://overpass-api.de/api/interpreter';
+async function ov(q){const r=await fetch(OV,{method:'POST',body:'data='+encodeURIComponent(q),headers:{'Content-Type':'application/x-www-form-urlencoded'}});if(!r.ok)throw new Error('map server busy, try again in a minute');return r.json()}
+const centroid=p=>({lat:p.reduce((t,x)=>t+x.lat,0)/p.length,lng:p.reduce((t,x)=>t+x.lng,0)/p.length});
+$('find').onclick=async()=>{
+  const out=$('found'),raw=$('q').value.trim(),name=raw.replace(/[^\p{L}\p{N} \-]/gu,'.');
+  const mc=map?map.getCenter():{lat:43.55,lng:-80.25},ctr=me||{lat:mc.lat,lng:mc.lng};
+  out.innerHTML='<p class="note">Searching OpenStreetMap…</p>';
+  try{
+    const d=await ov(`[out:json][timeout:25];nwr["leisure"="golf_course"]${name?`["name"~"${name}",i]`:''}(around:${name?100000:25000},${ctr.lat},${ctr.lng});out center tags 25;`);
+    const els=d.elements.map(e=>({...e,c:e.center?{lat:e.center.lat,lng:e.center.lon}:{lat:e.lat,lng:e.lon}})).sort((a,b)=>hav(ctr,a.c)-hav(ctr,b.c));
+    out.innerHTML=els.length?els.map((e,i)=>`<div><span>${esc(e.tags&&e.tags.name||'Unnamed course')}<br><small class="note">${Math.round(hav(ctr,e.c)/1000)} km away</small></span><button data-i="${i}">Import</button></div>`).join(''):'<p class="note">No courses with that name nearby. Try a shorter name, or move the map over the area first.</p>';
+    out.querySelectorAll('button').forEach(b=>b.onclick=()=>importCourse(els[+b.dataset.i],b));
+  }catch(err){out.innerHTML=`<p class="note">Search didn't work (${esc(err.message||'no connection')}). It only works when the page is opened from your own web link, not inside Claude.</p>`}
+};
+async function importCourse(e,b){
+  b.textContent='Loading…';b.disabled=true;
+  const pre=e.type==='node'?'':`${e.type}(${e.id});map_to_area->.a;`,sc=e.type==='node'?`(around:1500,${e.c.lat},${e.c.lng})`:'(area.a)';
+  try{
+    const d=await ov(`[out:json][timeout:40];${pre}(way["golf"="hole"]${sc};way["golf"="green"]${sc};);out geom tags;`);
+    const geo=x=>x.geometry.map(p=>({lat:p.lat,lng:p.lon}));
+    const holes=d.elements.filter(x=>x.tags&&x.tags.golf==='hole'&&x.geometry&&x.geometry.length>1);
+    const greens=d.elements.filter(x=>x.tags&&x.tags.golf==='green'&&x.geometry).map(x=>{const p=geo(x);return{p,c:centroid(p)}});
+    if(!holes.length){b.textContent='Holes not mapped';$('found').insertAdjacentHTML('afterbegin','<p class="note">That course is on the map, but nobody has drawn its holes yet. Add it by hand below and set the greens on the satellite map.</p>');return}
+    let nm=(e.tags&&e.tags.name)||'Imported course';
+    newCourse(nm);const c=S.courses[nm];c.tees=Array(18).fill(null);c.lines=Array(18).fill(null);let n=0;
+    holes.forEach(h=>{
+      const i=parseInt(h.tags.ref,10)-1;if(!(i>=0&&i<18))return;n++;
+      const g=geo(h),pin=g[g.length-1],prev=g[g.length-2];
+      c.lines[i]=g;c.tees[i]=g[0];
+      const par=+h.tags.par;if(par>=3&&par<=6)c.pars[i]=par;
+      let best=null;greens.forEach(x=>{const dd=hav(pin,x.c);if(dd<80&&(!best||dd<best.d))best={...x,d:dd}});
+      if(!best){c.greens[i]={c:pin};return}
+      const k=Math.cos(pin.lat*Math.PI/180),toXY=p=>[(p.lng-best.c.lng)*k*111320,(p.lat-best.c.lat)*110540];
+      const [dx,dy]=[(pin.lng-prev.lng)*k*111320,(pin.lat-prev.lat)*110540],len=Math.hypot(dx,dy)||1,ux=dx/len,uy=dy/len;
+      const ts=best.p.map(p=>{const [x,y]=toXY(p);return x*ux+y*uy}),at=t=>({lat:best.c.lat+t*uy/110540,lng:best.c.lng+t*ux/(k*111320)});
+      c.greens[i]={f:at(Math.min(...ts)),c:best.c,b:at(Math.max(...ts))};
+    });
+    if(!n){b.textContent='No numbered holes';return}
+    startRound(nm);fitNext=true;target=null;update();
+    $('found').innerHTML=`<p class="note">Imported ${n} holes for ${esc(nm)}. Check a few greens on the map: you can still adjust any of them with Set green.</p>`;
+    window.scrollTo({top:0,behavior:'smooth'});
+  }catch(err){b.disabled=false;b.textContent='Try again'}
+}
+
 function update(){
   const g=G(),sc=S.cur.scores[H()];
   $('units').textContent=S.units==='yd'?'YDS':'M';
   $('hn').textContent='Hole '+(H()+1);
-  $('hp').textContent='Par '+C().pars[H()]+(g.c?'':' · green not mapped yet');
+  const tee=(C().tees||[])[H()];
+  $('hp').textContent='Par '+C().pars[H()]+(g.c?(tee?' · '+fmt(tee,g.c)+' '+U():''):' · green not mapped yet');
   $('dF').textContent=fmt(me,g.f);$('dC').textContent=fmt(me,g.c);$('dB').textContent=fmt(me,g.b);
   $('vS').textContent=sc.s;$('vP').textContent=sc.p;
   document.querySelectorAll('#fw button').forEach(b=>b.classList.toggle('on',sc.fw===b.dataset.v));
